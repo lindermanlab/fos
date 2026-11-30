@@ -1,0 +1,483 @@
+\documentclass[11pt]{article}
+
+\input{preamble.tex}
+
+\title{Technical Supplement: \\ A Spatial Point Process Model for Fos Imaging Data}
+\author{
+  Drew Friedmann, ..., Scott W Linderman, and Liqun Luo
+}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\section{Spatial Point Process Model}
+\label{sec:model}
+Here we describe our spatial point process model for Fos imaging data.
+First, assume that the raw image data from each mouse brain has been preprocessed to segment cells, determine the 3D location of the cell bodies, and measure the intensity of the Fos stain within each cell~\citep{friedmann2020mapping}.
+The resulting data consists of a set of cells and their Fos intensities for each brain, $\{\mbx_{m,i}, y_{m,i}\}_{i=1}^{N_m}$ where $\mbx_{m,i} \in \reals^3$ is the 3D location of the $i$-th cell in brain $m$, and $y_{m,i} \in \reals$ is its log Fos intensity. We obtain $N_m \approx 7\times 10^6$ cells per brain.
+
+We model the collection of cell locations and intensities for each brain as a realization of a marked point process,
+\begin{align}
+    \{\mbx_{m,i}, y_{m,i}\}_{i=1}^{N_m} \sim \mathrm{PP}\big( \lambda_m(\mbx, y)\big)
+\end{align}
+where $\lambda_m$ is an intensity function specific to brain $m$. In practice, we discretize the brain into $V$ voxels. Let $N_{m,v} \in \naturals$ denote the number of cells identified in mouse $m$, voxel $v$, and let $\bar{y}_{m,v} = \frac{1}{N_{m,v}} \sum_{i : \mbx_{m,i} \in v} y_{m,i}$ denote the average log Fos intensity of those cells.
+The discretized model is,
+\begin{align}
+    N_{m,v} &\sim \mathrm{Po}(\lambda_{m,v}) \\
+    \bar{y}_{m,v} \mid N_{m,v} &\sim \mathrm{N}(\mu_{m,v}, \sigma_v^2 / N_{m,v})
+\end{align}
+where $\lambda_{m,v} \in \reals_+$ is the expected number of cells in mouse $m$ and voxel $v$, $\mu_{m,v} \in \reals$ is the expected mean log intensity, and $\sigma_v^2$ is a voxel-specific variance of the log intensity of a single cell. The intensity term is only defined for voxels with $N_{m,v} > 0$; voxels without cells contribute only to the count likelihood. When we bin at 100$\mu$m resolution and keep voxels that contain at least one cell in at least one brain, we obtain $V = 348{,}766$ voxels, each containing about 20 cells on average (in our dataset, the cell counts per voxel range from 0 to 216).
+
+We assume generalized linear factor models for the cell counts and intensities,
+\begin{align}
+\lambda_{m,v} &= f(a_{m,v}) \\
+a_{m,v} &= \gamma_{v} + \sum_{k=0}^K \beta_{m,k} \theta_{k,v} \\
+\mu_{m,v} &= \gamma'_{v} + \sum_{k=0}^K \beta_{m,k}' \theta_{k,v}
+\end{align}
+where
+\begin{itemize}
+    \item $\mbgamma = (\gamma_1, \ldots, \gamma_V) \in \reals^V$ and $\mbgamma' = (\gamma_1', \ldots, \gamma_V') \in \reals^V$ are \textbf{per-voxel effects} for cell count and intensity, respectively. They capture the average map, so the remaining terms describe each mouse's deviation from it.
+
+    \item $\mbbeta_m = (\beta_{m,0}, \beta_{m,1}, \ldots, \beta_{m,K})^\top \in \reals^{K+1}$ and $\mbbeta_m' = (\beta_{m,0}', \beta_{m,1}', \ldots, \beta_{m,K}')^\top \in \reals^{K+1}$ are the \textbf{loadings} for the cell counts and intensity, respectively, for mouse $m$.
+
+    \item $\mbtheta_k \in \Delta_V$ for $k=1,\ldots,K$ are the \textbf{factors}, which are shared by both cell count and intensity.
+
+    \item $\mbtheta_0 = \mb{1}_V$ is a dummy factor to simplify notation. With this convention, we can think of the corresponding loadings, $\beta_{m,0}, \beta_{m,0}' \in \mathbb{R}$, as \textbf{per-mouse effects} for the cell count and intensity, respectively.
+
+    \item $f: \reals \mapsto \reals_+$ is a rectifying nonlinear function. We use the softplus function, $f(a) = \log(1 + e^a)$, since it is more numerically stable than the canonical, exponential function.
+\end{itemize}
+
+The model contains no term for the experimental batch. In our analyses, batch effects are handled downstream, in the analysis of the per-mouse loadings.
+
+\paragraph{Prior distributions} We use the following prior distributions on parameters:
+\begin{itemize}
+    \item Improper uniform distribution on the per-mouse and per-voxel effects, $\beta_{m,0}$, $\beta_{m,0}'$, $\gamma_v$, and $\gamma_v'$.
+
+    \item Laplace priors on the loadings,
+    \begin{align}
+        \beta_{m,k} \iid{\sim} \mathrm{Lap}(\alpha), \qquad \beta_{m,k}' \iid{\sim} \mathrm{Lap}(\alpha), \qquad k = 1, \ldots, K,
+    \end{align}
+    where $\mathrm{Lap}(\alpha)$ denotes a Laplace distribution with rate $\alpha > 0$. Its pdf is $\mathrm{Lap}(x; \alpha) = \frac{\alpha}{2} \exp \{-\alpha |x|\}$. The same rate is used for the count and intensity loadings. (Our implementation also supports an elastic-net penalty, $\alpha[\rho |x| + \tfrac{1-\rho}{2} x^2]$, with mixing fraction $\rho$; all results use the Laplace prior, $\rho = 1$.)
+
+    \item Uniform Dirichlet prior on the factors,
+    \begin{align}
+        \mbtheta_k \iid{\sim} \mathrm{Dir}(\mb{1}_V).
+    \end{align}
+    This prior is uniform on the simplex; it enforces non-negativity and normalization but does not otherwise favor any factor.
+
+    \item Weakly informative inverse gamma prior on the emission variance,
+    \begin{align}
+        \sigma_v^2 &\sim \mathrm{IGa}(a_0, b_0)
+    \end{align}
+    with $a_0 = b_0 = 10^{-4}$.
+
+\end{itemize}
+
+This model is related to \textit{semi-nonnegative matrix factorization} (semi-NMF)~\citep{ding2008convex}. The non-negative spatial factors are straightforward to interpret: they correspond to brain areas that are up- or down-regulated in a correlated manner across brains. The real-valued loadings specify how these factors are combined on a per-mouse basis.
+
+Requiring the spatial factors to be normalized removes a scale invariance in the loadings. Even with these sign and scale constraints, however, the model is still only identifiable up to a set of linear transformations (for example, we can multiply the factors by an invertible matrix and the loadings by its inverse, as long as the transformed factors remain non-negative and normalized). The Laplace prior on the loadings biases the MAP estimate toward sparse solutions, which are more reliably identifiable.
+
+\section{\textit{Maximum a posteriori} (MAP) estimation}
+\label{sec:map}
+
+The model specifies the joint probability distribution,
+\begin{multline}
+    p\left(\{\{N_{m,v}, \bar{y}_{m,v}\}_{v=1}^V\}_{m=1}^M, \{\mbbeta_m, \mbbeta_m'\}_{m=1}^M, \mbgamma, \mbgamma', \{\mbtheta_k\}_{k=1}^K, \{\sigma_v^2\}_{v=1}^V \right) \\
+    \propto \prod_{k=1}^K \mathrm{Dir}(\mbtheta_k \mid \mb{1}_V) \prod_{m=1}^M \prod_{k=1}^K \mathrm{Lap}(\beta_{m,k} \mid \alpha) \, \mathrm{Lap}(\beta_{m,k}' \mid \alpha) \prod_{v=1}^V \mathrm{IGa}(\sigma_v^2 \mid a_0, b_0) \\
+    \prod_{m=1}^M \prod_{v=1}^V \mathrm{Po}\big(N_{m,v} \mid f(a_{m,v}) \big)  \, \mathrm{N}\big(\bar{y}_{m,v} \mid \mu_{m,v}, \sigma_v^2 / N_{m,v} \big)^{\mathbb{I}[N_{m,v} > 0]}.
+\end{multline}
+We solve for the \textit{maximum a posteriori} (MAP) estimate of the parameters using a proximal Newton algorithm~\citep{lee2014proximal}. The key observation is that even though the log joint probability is non-convex, the conditional log probabilities are concave when we fix either the factors or the loadings. Thus, we can use coordinate ascent on each conditional distribution. Each update amounts to estimating the parameters of a generalized linear model (GLM), for which there are well-established, efficient algorithms reviewed in \Cref{app:sparse_linreg,app:glm}.
+
+Algorithm~1 summarizes one iteration. The following subsections derive each step.
+
+\begin{center}
+\fbox{\begin{minipage}{0.92\textwidth}
+\textbf{Algorithm 1.} One iteration of MAP estimation.
+\begin{enumerate}
+    \item \textbf{Mouse step.} Form the quadratic approximations of the count and intensity log likelihoods at the current parameters (\Cref{sec:intensity_loadings,sec:count_loadings}). Update the loadings $\beta_{m,1:K}, \beta_{m,1:K}'$ and then the per-mouse effects $\beta_{m,0}, \beta_{m,0}'$ by coordinate ascent, in parallel across mice. Choose a step size by backtracking line search (\Cref{sec:line_search}).
+    \item \textbf{Factor step.} Recompute the quadratic approximations. Update the factors $\mbtheta_{1:K}$ by coordinate ascent, in parallel across voxels, then renormalize (\Cref{sec:factors}). Choose a step size by backtracking line search.
+    \item \textbf{Variance step.} Update the variances $\sigma_v^2$ in closed form (\Cref{sec:variances}).
+\end{enumerate}
+Iterate until the objective (the negative log joint probability, divided by $MV$) changes by less than a tolerance. Within each of steps 1 and 2, the coordinate ascent sweep can be repeated before the line search; we use a single sweep.
+\end{minipage}}
+\end{center}
+
+\subsection{Updating the intensity loadings}
+\label{sec:intensity_loadings}
+Fixing the factors, the log probability as a function of the intensity loadings, $\mbbeta_m' \in \reals^{K+1}$, is
+\begin{align}
+    \cL(\mbbeta_m') &=
+    \sum_{v=1}^V \mathbb{I}[N_{m,v} > 0] \log \mathrm{N}(\bar{y}_{m,v} \mid \mu_{m,v}, \sigma_v^2 / N_{m,v})
+    + \sum_{k=1}^K \log \mathrm{Lap}(\beta'_{m,k} \mid \alpha)\\
+    &= -\frac{1}{2} \sum_{v=1}^V w_{m,v}' \left(z_{m,v}' - \sum_{k=0}^K \beta'_{m,k} \theta_{k,v}\right)^2
+    - \alpha\sum_{k=1}^K  |\beta'_{m,k}| + c,
+\end{align}
+where we have defined the weights and working responses,
+\begin{align}
+    w_{m,v}' &= \frac{N_{m,v}}{\sigma_v^2} \\
+    z_{m,v}' &= \bar{y}_{m,v} - \gamma_v'.
+\end{align}
+Voxels with $N_{m,v} = 0$ have zero weight.
+We recognize this model as a sparse linear model with heteroskedastic noise. \Cref{app:sparse_linreg} reviews how to perform MAP estimation with coordinate ascent. The resulting updates are given below.
+
+\paragraph{Updates for the per-mouse loadings}
+For $k = 1, \ldots, K$, the updates are
+\begin{align}
+    \beta_{m,k}'
+    &\leftarrow
+    \frac{S \left(\sum_{v=1}^V h_{m,v,k}' \theta_{k,v}, \, \alpha \right)}{\sum_{v=1}^V w_{m,v}' \theta_{k,v}^2 },
+\end{align}
+where $S(u,\alpha) = \mathrm{sign}(u) [|u| - \alpha]_+$ is the soft-thresholding operator and we have defined the weighted partial residual for each index $k=0,1,\ldots,K$ as
+\begin{align}
+h_{m,v,k}'
+&= w_{m,v}' \left(z_{m,v}' - \sum_{j \neq k} \beta'_{m,j} \theta_{j,v} \right).
+\end{align}
+
+\paragraph{Updates for the per-mouse effects}
+The optimal coordinate update for the per-mouse effect is obtained by maximizing $\cL(\mbbeta_m')$ while holding $\beta_{m,1}', \ldots, \beta_{m,K}'$ fixed. Since $\theta_{0,v} = 1$ and the per-mouse effect is not penalized, the solution is
+\begin{align}
+\beta_{m,0}'
+&\leftarrow \frac{\sum_{v=1}^V h_{m,v,0}'}{\sum_{v=1}^V w_{m,v}'}.
+\end{align}
+
+\subsection{Updating the count loadings}
+\label{sec:count_loadings}
+Now consider the per-mouse loadings for the counts, $\mbbeta_m \in \reals^{K+1}$. As a function of these parameters, holding everything else fixed, the log joint probability is
+\begin{align}
+    \cL(\mbbeta_m) &=
+    \sum_{v=1}^V \log \mathrm{Po}(N_{m,v} \mid f(a_{m,v}))
+    + \sum_{k=1}^K \log \mathrm{Lap}(\beta_{m,k} \mid \alpha) \\
+    &= \sum_{v=1}^V \Big[ N_{m,v}\, \eta(a_{m,v})
+    - A(\eta(a_{m,v})) \Big]
+    - \alpha\sum_{k=1}^K  |\beta_{m,k}| + c,
+\end{align}
+where $\eta(a) = \log f(a)$ and $A(\eta) = e^\eta$, so that $A(\eta(a)) = f(a)$. While writing the Poisson likelihood in this form may seem overly complicated, it allows us to draw on standard theory of sparse, exponential family GLMs, as reviewed in \Cref{app:glm}.
+
+Specifically, the standard way to maximize this objective is a proximal Newton algorithm, which amounts to coordinate ascent on the second-order Taylor approximation of the log likelihood plus the $L_1$ regularizer.
+First, we compute the second-order Taylor approximation of the log likelihood,
+\begin{align}
+\widetilde{\cL}(\mbbeta_m)
+&= -\frac{1}{2} \sum_{v=1}^V w_{m,v} \left(z_{m,v} - \sum_{k=0}^K \beta_{m,k} \theta_{k,v} \right)^2 - \alpha \sum_{k=1}^K |\beta_{m,k}| + c,
+\end{align}
+which is parameterized by the weights and working responses,
+\begin{align}
+    w_{m,v} &= \eta'(a_{m,v}) A''(\eta(a_{m,v})) \eta'(a_{m,v}) - (N_{m,v} - f(a_{m,v})) \eta''(a_{m,v}) \\
+    z_{m,v} &= \left(\sum_{k=0}^K \beta_{m,k} \theta_{k,v}\right) + w_{m,v}^{-1} (N_{m,v} - f(a_{m,v})) \eta'(a_{m,v})
+\end{align}
+where $\eta'$, $\eta''$, and $A''$ denote first or second derivatives of the corresponding functions. For numerical stability, when $a_{m,v} < -10$ we use the asymptotic approximation $\eta(a) \approx a$, so that $\eta'(a) = 1$ and $\eta''(a) = 0$.
+These weights and working responses are calculated at the current values of the parameters. Then, we update the parameters to maximize the second-order approximation using coordinate ascent.
+
+\paragraph{Updates for the per-mouse loadings}
+For $k = 1, \ldots, K$, the updates for the count loadings are
+\begin{align}
+    \beta_{m,k} &\leftarrow \frac{S\left(\sum_{v=1}^V h_{m,v,k} \theta_{k,v}, \alpha \right)}{\sum_{v=1}^V w_{m,v} \theta_{k,v}^2},
+\end{align}
+where we have again defined the weighted partial residual for each index $k=0,1,\ldots,K$ as
+\begin{align}
+    h_{m,v,k} = w_{m,v} \left( z_{m,v} - \sum_{j \neq k} \beta_{m,j} \theta_{j,v} \right).
+\end{align}
+
+\paragraph{Updates for the per-mouse effects} The update for the per-mouse effect for cell counts is
+\begin{align}
+    \beta_{m,0} &\leftarrow \frac{\sum_{v=1}^V h_{m,v,0}}{\sum_{v=1}^V w_{m,v}}.
+\end{align}
+
+\subsection{Updating the factors}
+\label{sec:factors}
+Finally, the updates for the factors, $\mbtheta_k$, involve both the counts and intensities. Fixing the loadings, per-mouse effects, and per-voxel effects, the log probability as a function of the factor $\mbtheta_k$ is
+\begin{align}
+    \cL(\mbtheta_k)
+    &= \sum_{m=1}^M \sum_{v=1}^V \left[\log \mathrm{Po}(N_{m,v} \mid f(a_{m,v})) + \mathbb{I}[N_{m,v} > 0] \log \mathrm{N}(\bar{y}_{m,v} \mid \mu_{m,v}, \sigma_v^2 / N_{m,v})\right] + \log \mathrm{Dir}(\mbtheta_k \mid \mb{1}_V).
+\end{align}
+As above, we form a second-order Taylor approximation of the log likelihood,
+\begin{align}
+    \widetilde{\cL}(\mbtheta_k)
+    &= -\frac{1}{2} \sum_{m=1}^M \sum_{v=1}^V \left[w_{m,v}' \left( z_{m,v}' - \sum_{j=0}^K \beta_{m,j}' \theta_{j,v}\right)^2 + w_{m,v} \left( z_{m,v} - \sum_{j=0}^K \beta_{m,j} \theta_{j,v} \right)^2 \right] + \log \mathrm{Dir}(\mbtheta_k \mid \mb{1}_V) + c,
+\end{align}
+but now it involves a sum of two quadratic terms. Combining these terms amounts to adding the natural parameters---i.e., the weights and the weighted partial residuals. The objective separates across voxels, so the updates are performed in parallel over $v$, cycling over $k = 1, \ldots, K$ within each voxel.
+
+If we drop the normalization constraint and only enforce the non-negativity constraint of the uniform Dirichlet prior, the optimal coordinate update is
+\begin{align}
+    \tilde{\theta}_{k,v}
+    &\leftarrow
+    \frac{\max \left\{ \sum_{m=1}^M \left( h_{m,v,k} \beta_{m,k} + h_{m,v,k}' \beta_{m,k}' \right), \ 0 \right\}}{\sum_{m=1}^M \left( w_{m,v} \beta_{m,k}^2 + w_{m,v}' (\beta_{m,k}')^2 \right)}.
+\end{align}
+After updating all voxels, we normalize each factor and rescale the corresponding loadings so that the products $\beta_{m,k} \theta_{k,v}$ and $\beta_{m,k}' \theta_{k,v}$ are unchanged,
+\begin{align}
+    s_k = \sum_{v'=1}^V \tilde{\theta}_{k,v'}, \qquad
+    \theta_{k,v} \leftarrow \frac{\tilde{\theta}_{k,v}}{s_k}, \qquad
+    \beta_{m,k} \leftarrow s_k \beta_{m,k}, \qquad
+    \beta_{m,k}' \leftarrow s_k \beta_{m,k}'.
+\end{align}
+
+\subsection{Per-voxel effects}
+\label{sec:voxel_effects}
+The per-voxel effects admit coordinate updates of the same form as the per-mouse effects, with sums over mice instead of voxels,
+\begin{align}
+    \gamma_v \leftarrow \gamma_v + \frac{\sum_{m=1}^M h_{m,v}^{\mathrm{res}}}{\sum_{m=1}^M w_{m,v}},
+\end{align}
+where $h_{m,v}^{\mathrm{res}} = w_{m,v}\big(z_{m,v} - \sum_{k=0}^K \beta_{m,k}\theta_{k,v}\big)$ is the weighted residual, and analogously for $\gamma_v'$.
+\textbf{In our implementation, however, the per-voxel effects are set by the initialization (\Cref{sec:init}, steps 3 and 7) and held fixed during coordinate ascent.} The code contains this update (\texttt{update\_column\_effect}), but it is disabled in \texttt{fit\_poisson\_seminmf}, and all reported results use fixed per-voxel effects. Because the per-voxel effects are initialized to the average (transformed) counts and the average intensities across mice, the loadings and factors describe deviations from this average map.
+
+\subsection{Updating the variances}
+\label{sec:variances}
+Fixing all other parameters, the variances have closed-form updates. Let $r_{m,v} = \bar{y}_{m,v} - \mu_{m,v}$ denote the intensity residuals. Under the inverse gamma prior, the conditional distribution of $\sigma_v^2$ is inverse gamma with parameters
+\begin{align}
+    a_v = a_0 + \tfrac{1}{2} \sum_{m=1}^M \mathbb{I}[N_{m,v} > 0], \qquad
+    b_v = b_0 + \tfrac{1}{2} \sum_{m=1}^M N_{m,v}\, r_{m,v}^2.
+\end{align}
+We set $\sigma_v^2 \leftarrow b_v / a_v$. (The exact conditional mode is $b_v / (a_v + 1)$; with $M = 168$ mice, the difference is negligible except in voxels where few mice have any cells.)
+
+\subsection{Backtracking line search}
+\label{sec:line_search}
+The coordinate updates in the mouse and factor steps maximize a quadratic approximation, so they are not guaranteed to increase the log joint probability. We therefore treat the change in parameters from each step as a search direction and choose a step size by backtracking line search~\citep{lee2014proximal}.
+Write the negative log joint probability as $F(\Theta) = \ell(\Theta) + P(\Theta)$, where $\Theta$ denotes the parameters updated in the step, $\ell$ is the negative log likelihood, and $P$ is the penalty from the Laplace prior. Let $\Theta^\star$ denote the parameters after the coordinate ascent sweep and $\mbd = \Theta^\star - \Theta$. Starting from a step size $t = 1$, we multiply $t$ by $1/2$ until
+\begin{align}
+    F(\Theta + t\mbd) \leq F(\Theta) + \tfrac{1}{2}\left[ t \, \nabla \ell(\Theta)^\top \mbd + P(\Theta + t\mbd) - P(\Theta) \right],
+\end{align}
+for at most 20 halvings, and then set $\Theta \leftarrow \Theta + t \mbd$.
+
+\subsection{Initialization}
+\label{sec:init}
+We considered two initialization strategies: random initialization, or data-dependent initialization using a heuristic, non-negative singular value decomposition (NN-SVD)~\citep{boutsidis2008svd}. We use the NN-SVD for all results.
+
+Assume we are given the number of factors, $K \leq \min\{M, V\}$, and the observed counts and intensities. Also, assume we are using a softplus mean function, $f(a) = \log(1 + e^a)$. The NN-SVD heuristic works as follows:
+\begin{enumerate}
+    \item Map observed cell counts through the inverse of the softplus function to obtain \textit{targets},
+    \begin{align}
+        x_{m,v} = \tilde{N}_{m,v} + \log\big(1 - e^{-\tilde{N}_{m,v}}\big), \qquad \tilde{N}_{m,v} = \max\{N_{m,v}, \epsilon\},
+    \end{align}
+    where $\epsilon > 0$ is a small positive constant that avoids taking the log of zero. We use $\epsilon = 0.1$.
+
+    \item Initialize the per-mouse effects for cell counts, $\beta_{m,0} = \frac{1}{V} \sum_{v=1}^V x_{m,v}$. Subtract the per-mouse effect from the targets, $x_{m,v} \leftarrow x_{m,v} - \beta_{m,0}$ for all $m,v$.
+
+    \item Initialize the per-voxel effects for cell counts, $\gamma_v = \frac{1}{M} \sum_{m=1}^M x_{m,v}$. Subtract the per-voxel effect from the targets, $x_{m,v} \leftarrow x_{m,v} - \gamma_v$ for all $m,v$.
+
+    \item Compute the SVD of the targets, $\mbU, \mbS, \mbV^\top = \mathrm{svd}(\mbX)$ where $\mbX \in \reals^{M \times V}$ is the matrix with entries $x_{m,v}$. The columns of $\mbU$ and $\mbV$ are the left and right singular vectors, respectively. Denote them by $\mbu_k \in \reals^M$ and $\mbv_k \in \reals^V$ for $k=1,\ldots, \min\{M,V\}$. The matrix $\mbS = \mathrm{diag}(s_1, \ldots, s_{\min\{M,V\}})$ contains the singular values, $s_k \in \reals_+$, sorted in descending order.
+
+    For $k=1,\ldots, K$, do:
+    \begin{enumerate}
+        \item Let $g_k = \mathrm{sign}(\frac{1}{V} \sum_{j=1}^V v_{k,j})$. Set $v_{k,j} \leftarrow \max\{g_k v_{k,j}, \epsilon'\}$ for $j=1,\ldots,V$, with $\epsilon' = 10^{-8}$.
+        \item Let $A_k = \sum_{j=1}^V v_{k,j}$.
+        \item Set $\mbtheta_k = \mbv_k / A_k$.
+        \item Set $\beta_{m,k} = A_k g_k s_k u_{k,m}$ for $m = 1, \ldots, M$.
+    \end{enumerate}
+
+    \item With the factors derived from the cell count observations, we initialize the per-mouse effects, per-voxel effects, and loadings for the intensity parameters. First, let $x_{m,v}' = \bar{y}_{m,v}$ denote the targets for all $m$ and $v$ (with $x'_{m,v} = 0$ when $N_{m,v} = 0$).
+
+    \item Set $\beta_{m,0}' = \frac{\sum_{v=1}^V N_{m,v} x_{m,v}'}{\sum_{v=1}^V N_{m,v}}$ and subtract the per-mouse effect from the targets, $x_{m,v}' \leftarrow x_{m,v}' - \beta_{m,0}'$ for $m=1,\ldots,M$.
+
+    \item Set $\gamma_v' = \frac{\sum_{m=1}^M N_{m,v} x_{m,v}'}{\sum_{m=1}^M N_{m,v}}$ for $v=1,\ldots,V$, and subtract it from the targets, $x_{m,v}' \leftarrow x_{m,v}' - \gamma_v'$.
+
+    \item Initialize the intensity loadings with weighted least squares,
+    \begin{align}
+        (\beta_{m,1}', \ldots, \beta_{m,K}')^\top &= \left(\sum_{v=1}^V N_{m,v} \mbtheta_{:,v} \mbtheta_{:,v}^\top \right)^{-1} \left(\sum_{v=1}^V N_{m,v} x_{m,v}' \mbtheta_{:,v} \right)
+    \end{align}
+    where $\mbtheta_{:,v} = (\theta_{1,v}, \ldots, \theta_{K,v})^\top$.
+
+    \item Initialize the variances uniformly to $\sigma_v^2 = 1$ for $v=1,\ldots,V$.
+\end{enumerate}
+
+This initialization procedure is deterministic, as is the coordinate ascent algorithm described above. Thus, this procedure always yields the same parameter estimates. If randomness is desired, it is straightforward to modify this initialization procedure to determine the factors based on NN-SVD with a random subset of mice, and then initialize the loadings for all mice using least squares.
+We find that this data-driven initialization is less prone to getting stuck in local optima than a purely random initialization.
+
+\subsection{Estimating loadings for new mice}
+\label{sec:prediction}
+To estimate loadings for mice that were not used to fit the model (e.g., held-out mice), we fix the factors, per-voxel effects, and variances, and estimate only the per-mouse parameters, $\mbbeta_m$ and $\mbbeta_m'$. We initialize them by regressing the transformed counts (step 1 above) and the intensities, minus the per-voxel effects, on $(\mbtheta_0, \mbtheta_1, \ldots, \mbtheta_K)$, using weights $N_{m,v}/\sigma_v^2$ for the intensities. We then iterate the mouse step of Algorithm~1.
+
+\section{Model Selection}
+\label{sec:model_selection}
+The main hyperparameters to be determined are the number of factors, $K$, and the sparsity penalty, $\alpha$. We choose these parameters by cross-validation with a random, speckled test set. For each mouse, we choose three $10 \times 10 \times 10$ blocks of voxels at random locations and mask them out. In the algorithms above, we incorporate the mask by setting the weights $w_{m,v}$ and $w_{m,v}'$ of masked entries to zero. Then, we evaluate the log likelihood of the held-out entries, including both the Poisson and the Gaussian likelihoods. We do not include the Laplace prior, i.e. the $L_1$ regularizer, when evaluating the held-out log likelihood.
+
+We sweep over a two-dimensional grid of numbers of factors $K \in \{2, 4, 6, \ldots, 24\}$ and regularization strengths $\alpha \in \{10^{-4}, 10^{-3}, \ldots, 10^0\}$. For each hyperparameter setting, we fit the model on masked data and evaluate the log likelihood of held-out data. We choose the hyperparameters that achieve the highest held-out log likelihood. For the serotonin dataset, this procedure selected $K = 14$ and $\alpha = 10^{-2}$. We then refit the model with these hyperparameters to all data.
+
+\section{Implementation}
+\label{sec:implementation}
+
+We implemented this model using \texttt{JAX} to parallelize the updates across mice and voxels. We can fit the model on an NVIDIA A100 GPU in approximately two minutes, including the time it takes to compile the algorithm. We did encounter CPU memory limitations for some model fits, which we suspect are due to our implementation of backtracking line search with a while loop. For the results in the paper, we ran at most 500 iterations of Algorithm~1 with one coordinate ascent sweep per step, and stopped when the objective changed by less than $10^{-5}$.
+
+The correspondence between this note and the code in \texttt{fos/seminmf\_full.py} is:
+\begin{center}
+\small
+\begin{tabular}{ll}
+\textbf{Note} & \textbf{Code} \\
+\hline
+$\mbtheta_{1:K}$ & \texttt{factors} \\
+$\beta_{m,1:K}$, $\beta'_{m,1:K}$ & \texttt{count\_loadings}, \texttt{intensity\_loadings} \\
+$\beta_{m,0}$, $\beta'_{m,0}$ & \texttt{count\_row\_effects}, \texttt{intensity\_row\_effects} \\
+$\gamma_v$, $\gamma'_v$ & \texttt{count\_col\_effects}, \texttt{intensity\_col\_effects} \\
+$\sigma_v^2$ & \texttt{intensity\_variance} \\
+$\alpha$, $\rho$ & \texttt{sparsity\_penalty}, \texttt{elastic\_net\_frac} \\
+$w_{m,v}$, $h_{m,v,\cdot}$ (and primed) & \texttt{QuadraticApprox} (\texttt{J\_counts}, \texttt{h\_counts}, \ldots) \\
+Algorithm 1 & \texttt{fit\_poisson\_seminmf} \\
+\Cref{sec:init} & \texttt{initialize\_nnsvd} \\
+\Cref{sec:prediction} & \texttt{initialize\_prediction}, \texttt{predict\_poisson\_seminmf}
+\end{tabular}
+\end{center}
+
+Our code is open source and available at \url{https://github.com/lindermanlab/fos}.
+
+\bibliography{refs}
+\bibliographystyle{unsrtnat}
+
+\clearpage
+
+\appendix
+
+\section{Review of Sparse Linear Regression}
+\label{app:sparse_linreg}
+This section reviews sparse linear regression with an $L_1$ regularizer (i.e., the LASSO). We describe a standard coordinate-ascent procedure that extends to fitting sparse GLMs~\citep{friedman2010regularization}, which we review in~\Cref{app:glm}.
+
+\paragraph{Model} Consider a linear model with heteroskedastic noise,
+\begin{align}
+    y_i &\sim \mathrm{N}(\mbbeta^\top \mbx_i, \sigma_i^2)
+\end{align}
+and a Laplace prior,
+\begin{align}
+    \beta_k &\iid{\sim} \mathrm{Lap}(\lambda)
+    \quad \text{for } k=1,\ldots, K.
+\end{align}
+As a function of $\mbbeta$, the log joint probability is
+\begin{align}
+    \cL(\mbbeta) &= -\frac{1}{2} \sum_{i=1}^n w_i (y_i - \mbbeta^\top \mbx_i)^2 - \lambda \sum_{k=1}^K |\beta_k| + c,
+\end{align}
+where $w_i = \tfrac{1}{\sigma_i^2}$ is the precision, or \textbf{weight}, associated with the data point $(\mbx_i, y_i)$. We recognize the Laplace prior as the equivalent of an $L_1$ penalty on the parameters.
+
+\paragraph{\textit{Maximum a posteriori} (MAP) estimation via coordinate ascent}
+Our goal is to compute the MAP estimate,
+\begin{align}
+    \hat{\mbbeta}_{\mathsf{MAP}} = \argmax_{\mbbeta} \cL(\mbbeta).
+\end{align}
+While the weighted least squares problem admits a closed form solution, the $L_1$ regularization complicates the solution. Instead, we compute the MAP estimate by coordinate ascent.
+
+Where $\beta_k \neq 0$, the partial derivative with respect to $\beta_k$ is
+\begin{align}
+    \frac{\partial \cL(\mbbeta) }{\partial \beta_k}
+    &= \sum_{i=1}^n w_i x_{ik} (r_{i}^{(\neg k)} - \beta_k x_{ik}) - \lambda \cdot \mathrm{sign}(\beta_k),
+\end{align}
+where we have defined the \textbf{partial residual},
+\begin{align}
+    r_{i}^{(\neg k)} = y_i - \sum_{j \neq k} \beta_j x_{ij}.
+\end{align}
+Setting it to zero (and using the subgradient at $\beta_k = 0$) yields the coordinate update,
+\begin{align}
+    \beta_k &\leftarrow \frac{S\left(\sum_{i=1}^n w_i r_{i}^{(\neg k)} x_{ik}, \lambda \right)}{\sum_{i=1}^n w_i x_{ik}^2}
+\end{align}
+where $S(a,\lambda) = \mathrm{sign}(a) [|a| - \lambda]_+$ is the soft-thresholding operator.
+
+\paragraph{Natural parameterization}
+Rather than working with weights $w_i$ and responses $y_i$, it is sometimes more convenient to parameterize a quadratic objective in terms of a precision matrix $\mbJ$ and a precision-weighted mean $\mbh$,
+\begin{align}
+    \cL(\mbbeta)
+    &= -\frac{1}{2} \mbbeta^\top \mbJ \mbbeta + \mbbeta^\top \mbh - \lambda \|\mbbeta\|_1 + c, \\
+    \mbJ &= \sum_{i=1}^n w_i \mbx_i \mbx_i^\top \\
+    \mbh &= \sum_{i=1}^n w_i y_i \mbx_i.
+\end{align}
+As a function of $\beta_k$ only, holding the rest of the parameters fixed,
+\begin{align}
+    \cL(\mbbeta)
+    &= -\frac{1}{2} J_k \beta_k^2 + h_{k} \beta_k - \lambda |\beta_k| + c', \\
+    J_k &= \sum_{i=1}^n w_i x_{ik}^2 \\
+    h_k &= \sum_{i=1}^n w_i r_i^{(\neg k)} x_{i,k}.
+\end{align}
+The coordinate updates in terms of natural parameters are
+\begin{align}
+    \beta_k &\leftarrow \frac{S\left(h_k, \lambda \right)}{J_k}.
+\end{align}
+
+The advantage of working in terms of natural parameters comes with more complex models, like the marked point process model in this work. When there are two or more conditionally independent observations, the natural parameters simply add.
+
+
+\section{Review of Generalized Linear Models}
+\label{app:glm}
+This section reviews basic properties of generalized linear models (GLMs) and methods for fitting them. A GLM is a regression model in which the response variable is conditionally distributed according to an exponential family distribution,
+\begin{align}
+    p(y_i \mid \mbx_i; \mbbeta) &= h(y_i) \exp \left\{ y_i \eta(\mbbeta^\top \mbx_i) - A(\eta(\mbbeta^\top \mbx_i))  \right\},
+\end{align}
+where $h$ is the carrier density, $\eta(\mbbeta^\top \mbx_i)$ is the \textbf{natural parameter} and $A$ is the \textbf{log normalizer}. The derivative of the log normalizer yields the expected value,
+\begin{align}
+    A'(\eta(\mbbeta^\top \mbx_i)) = \E[y_i \mid \mbx_i; \mbbeta] \triangleq f(\mbbeta^\top \mbx_i),
+\end{align}
+where $f$ is called the \textbf{mean function}. The inverse of the mean function is called the \textbf{link function}.
+
+\paragraph{Canonical parameterization} With the \textbf{canonical mean function}, $f = A'$, the natural parameters are simply $\eta(\mbbeta^\top \mbx_i) = \mbbeta^\top \mbx_i$; i.e., $\eta(\cdot)$ is the identity function. For the Poisson distribution, $A(\eta) = e^\eta$ and the canonical mean function is $f(a) = e^a$; with the softplus mean function, $\eta(a) = \log f(a)$ is not the identity.
+
+\paragraph{Maximum likelihood estimation with Newton's method}
+To estimate the parameters $\mbbeta$, we maximize the log likelihood,
+\begin{align}
+    \cL(\mbbeta) &= \sum_{i=1}^n y_i \eta(\mbbeta^\top \mbx_i) - A(\eta(\mbbeta^\top \mbx_i)) + c,
+\end{align}
+where $c$ is constant with respect to $\mbbeta$.
+The optimization problem is typically solved with Newton's method, which iteratively maximizes a second-order Taylor approximation of the log likelihood using the gradient and Hessian at the current parameters.
+
+The gradient of the log likelihood is
+\begin{align}
+    \nabla \cL(\mbbeta) &= \mbX^\top \mbd
+\end{align}
+where $\mbd = (d_1, \ldots, d_n)^\top$ with
+\begin{align}
+    d_i &= \left( y_i - f(\mbbeta^\top \mbx_i) \right) \eta'(\mbbeta^\top \mbx_i).
+\end{align}
+With the canonical mean function, $\eta'(\mbbeta^\top \mbx_i) = 1$ so that $d_i = y_i - f(\mbbeta^\top \mbx_i)$ is simply the residual.
+
+The Hessian is
+\begin{align}
+    \nabla^2 \cL(\mbbeta) &= - \mbX^\top \mbW \mbX
+\end{align}
+where $\mbW = \mathrm{diag}(w_1, \ldots, w_n)$ with
+\begin{align}
+    w_i &= \eta'(\mbbeta^\top \mbx_i) A''(\eta(\mbbeta^\top \mbx_i)) \eta'(\mbbeta^\top \mbx_i) - (y_i - f(\mbbeta^\top \mbx_i)) \eta''(\mbbeta^\top \mbx_i).
+\end{align}
+With the canonical mean function, the weights simplify to $w_i = A''(\mbbeta^\top \mbx_i)$.
+
+When the weights are positive, the Hessian is negative definite, so the second-order Taylor approximation is concave. (This always holds for the canonical mean function; for the softplus mean function with Poisson observations, $\log f$ is concave and the weights are positive as well.)
+Newton's method proceeds with updates,
+\begin{align}
+    \mbbeta
+    &\leftarrow \mbbeta - [\nabla^2 \cL(\mbbeta)]^{-1} \nabla \cL(\mbbeta)
+    = \mbbeta + [\mbX^\top \mbW \mbX]^{-1} \mbX^\top \mbd.
+\end{align}
+
+\paragraph{Iteratively Reweighted Least Squares (IRLS)}
+Rearranging terms, we can write the Newton update as
+\begin{align}
+    \mbbeta
+    &\leftarrow [\mbX^\top \mbW \mbX]^{-1} \mbX^\top \mbW \mbz,
+\end{align}
+where we have defined the \textbf{working responses},
+\begin{align}
+    \mbz &= \mbX \mbbeta + \mbW^{-1} \mbd.
+\end{align}
+We recognize this update as the solution to a weighted least squares problem,
+\begin{align}
+    \mbbeta &\leftarrow \argmin_{\mbbeta} \; \frac{1}{2} \sum_{i=1}^n w_i (z_i - \mbbeta^\top \mbx_i)^2.
+\end{align}
+Note that the weights $w_i$ and working responses $z_i$ change each iteration as the parameters $\mbbeta$ are updated. Hence, Newton's method for maximum likelihood estimation in GLMs is sometimes called iteratively reweighted least squares (IRLS).
+
+\paragraph{Sparse GLMs}
+One way to encourage sparse solutions is by introducing an $L_1$ regularization penalty on the parameters.
+Combining the $L_1$ penalty with the quadratic approximation to the negative log likelihood yields
+\begin{align}
+    \widetilde{\cL}(\mbbeta)
+    &= \frac{1}{2} \sum_{i=1}^n w_i (z_i - \mbbeta^\top \mbx_i)^2 + \lambda \sum_{k=1}^K |\beta_k|,
+\end{align}
+which we minimize. We recognize this as a sparse linear model, as reviewed in \Cref{app:sparse_linreg}.
+We can update the parameters by coordinate descent,
+\begin{align}
+    \beta_k &\leftarrow \frac{S\left(\sum_{i=1}^n w_i r_{i}^{(\neg k)} x_{ik}, \lambda \right)}{\sum_{i=1}^n w_i x_{ik}^2}
+\end{align}
+where $S(a,\lambda) = \mathrm{sign}(a) [|a| - \lambda]_+$ is the soft-thresholding operator and $r_{i}^{(\neg k)} = z_i - \sum_{j \neq k} \beta_j x_{ij}$ is the partial residual.
+
+\paragraph{Affine transformations}
+The updates are mostly the same if we consider an affine model instead. Let $a_i = \mbbeta^\top \mbx_i + \gamma_i$, where $\gamma_i$ is a fixed offset. Then the weights and working responses become
+\begin{align}
+        w_i &= \eta'(a_i) A''(\eta(a_i)) \eta'(a_i) - (y_i - f(a_i)) \eta''(a_i) \\
+        z_i &= \mbbeta^\top \mbx_i + w_i^{-1} (y_i - f(a_i)) \eta'(a_i).
+\end{align}
+
+\paragraph{Backtracking line search}
+When fitting sparse GLMs with the proximal Newton method described above, it is sometimes necessary to use a backtracking line search to ensure convergence. Starting from initial parameters $\mbbeta^{(i)}$ at iteration $i$ of the algorithm, compute the weights and working responses, then run coordinate ascent to obtain $\mbbeta^\star$. Finally, set $\mbbeta^{(i+1)} = t \mbbeta^\star + (1 - t) \mbbeta^{(i)}$ where $t \in (0,1]$ is a \textbf{step size} chosen by a backtracking line search, as described in \Cref{sec:line_search}.
+
+\end{document}
