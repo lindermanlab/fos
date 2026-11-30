@@ -11,9 +11,9 @@ with open('README.md') as fp:
     LONG_DESCRIPTION = fp.read()
 MAINTAINER = 'Scott Linderman'
 MAINTAINER_EMAIL = 'scott.linderman@stanford.edu'
-URL = ''
+URL = 'https://github.com/lindermanlab/fos'
 LICENSE = 'MIT'
-DOWNLOAD_URL = ''
+DOWNLOAD_URL = 'https://github.com/lindermanlab/fos'
 VERSION = '0.0.1'
 
 
@@ -43,4 +43,14 @@ if __name__ == "__main__":
               'Programming Language :: Python :: 3.9',
           ],
           packages=find_packages(),
+          python_requires='>=3.9',
+          install_requires=[
+              'jax',
+              'jaxtyping',
+              'tensorflow-probability',
+              'fastprogress',
+              'tqdm',
+              'numpy',
+              'scipy',
+          ],
           )

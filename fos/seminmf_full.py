@@ -452,31 +452,54 @@ def update_emission_noise_var(counts,
     return dataclasses.replace(params, intensity_variance=intensity_variance)
 
 
-def initialize_random(key, data, num_factors, mean_func):
-    m, n = data.shape
+def initialize_random(key, counts, intensity, num_factors, mean_func="softplus"):
+    """Initialize the model by drawing the factors from their uniform Dirichlet
+    prior. The per-mouse and per-voxel effects are set to the same data-driven
+    values as in `initialize_nnsvd`, and the loadings are initialized to zero.
+    """
+    num_mice, num_voxels = counts.shape
 
     # Convert data to "targets" by inverting mean function
     if mean_func.lower() == "softplus":
-        data = jnp.maximum(data, 1e-1)
-        targets = data + jnp.log(1 - jnp.exp(-data))
+        pseudocounts = jnp.maximum(counts, 1e-1)
+        targets = pseudocounts + jnp.log(1 - jnp.exp(-pseudocounts))
     else:
         raise Exception("Invalid mean function: {}".format(mean_func))
 
-    # Initialize the row and column effects
-    row_effects = targets.mean(axis=1)
-    col_effects = jnp.zeros(n)
+    # Per-mouse and per-voxel effects for the counts
+    count_row_effect = targets.mean(axis=1)
+    count_col_effect = (targets - count_row_effect[:, None]).mean(axis=0)
 
-    # initialie the factors randomly
-    factors = jr.exponential(key, shape=(num_factors, n))
+    # Per-mouse and per-voxel effects for the intensity (count-weighted means)
+    targets = jnp.where(counts > 0, intensity, 0.0)
+    intensity_row_effect = jnp.sum(counts * targets, axis=1) / jnp.sum(counts, axis=1)
+    targets -= intensity_row_effect[:, None]
+    intensity_col_effect = jnp.sum(counts * targets, axis=0) / (jnp.sum(counts, axis=0) + 1e-8)
+
+    # Draw the factors from a uniform Dirichlet prior
+    factors = jr.exponential(key, shape=(num_factors, num_voxels))
     factors /= factors.sum(axis=1, keepdims=True)
-    loadings = jnp.zeros((m, num_factors))
-    return SemiNMFParams(loadings, factors, row_effects, col_effects)
+
+    return SemiNMFParams(factors,
+                         jnp.zeros((num_mice, num_factors)),
+                         count_row_effect,
+                         count_col_effect,
+                         jnp.zeros((num_mice, num_factors)),
+                         intensity_row_effect,
+                         intensity_col_effect,
+                         jnp.ones(num_voxels))
 
 
 def initialize_nnsvd(counts, intensity, num_factors, mean_func, drugs=None):
     """Initialize the model with an SVD. Project the right singular vectors
     onto the non-negative orthant.
+
+    The `drugs` argument is deprecated and must be None. (An earlier version
+    used drug labels to set the per-voxel effects; that option was never used
+    for reported results and has been removed.)
     """
+    if drugs is not None:
+        raise ValueError("The `drugs` argument has been removed; pass drugs=None.")
     # Convert data to "targets" by inverting mean function
     if mean_func.lower() == "softplus":
         pseudocounts = jnp.maximum(counts, 1e-1)
@@ -492,11 +515,7 @@ def initialize_nnsvd(counts, intensity, num_factors, mean_func, drugs=None):
     count_row_effect = jnp.mean(targets, axis=1)
     targets -= count_row_effect[:, None]
 
-    if drugs is not None:
-        # !!!!HACK!!!!! Leaking information about drugs into column effect
-        count_col_effect = targets[drugs == 10].mean(axis=0)
-    else:
-        count_col_effect = targets.mean(axis=0)
+    count_col_effect = targets.mean(axis=0)
     targets -= count_col_effect
 
     # Now run SVD on the residual
@@ -508,7 +527,7 @@ def initialize_nnsvd(counts, intensity, num_factors, mean_func, drugs=None):
     for uk, sk, vk in zip(U.T[:num_factors], S[:num_factors], VT[:num_factors]):
         sign = jnp.sign(vk.mean())
         # sign = 1.0
-        vk = jnp.clip(vk * sign, a_min=1e-8)
+        vk = jnp.maximum(vk * sign, 1e-8)
         scale = vk.sum()
         factors.append((vk / scale).reshape(shape))
         count_loadings.append(uk * sk * scale * sign )
@@ -520,12 +539,7 @@ def initialize_nnsvd(counts, intensity, num_factors, mean_func, drugs=None):
     targets = jnp.where(counts > 0, intensity, 0.0)
     intensity_row_effect = jnp.sum(counts * targets, axis=1) / jnp.sum(counts, axis=1)
     targets -= intensity_row_effect[:, None]
-    if drugs is not None:
-        # !!!!HACK!!!!! Leaking information about drugs into column effect
-        # intensity_col_effect = targets[drugs == 10].mean(axis=0)
-        pass
-    else:
-        intensity_col_effect = jnp.sum(counts * targets, axis=0) / jnp.sum(counts, axis=0)
+    intensity_col_effect = jnp.sum(counts * targets, axis=0) / jnp.sum(counts, axis=0)
     targets -= intensity_col_effect
 
     # Solve for the intensity loading with a simple linear regression
@@ -571,7 +585,7 @@ def initialize_prediction(counts,
 
     # Solve for count loadings using a simple regression
     factors = initial_params.factors
-    padded_factors = jnp.row_stack((jnp.ones(num_voxels), factors))
+    padded_factors = jnp.vstack((jnp.ones(num_voxels), factors))
     count_loadings = jnp.linalg.solve(
         jnp.einsum('jn, kn->jk', padded_factors, padded_factors),
         jnp.einsum('mn, kn->km', targets, padded_factors)).T
@@ -610,13 +624,19 @@ def fit_poisson_seminmf(counts,
                         initial_params,
                         mask=None,
                         mean_func="softplus",
-                        num_iters=10,
-                        sparsity_penalty=1.0,
-                        elastic_net_frac=0.0,
-                        num_coord_ascent_iters=20,
-                        tolerance=1e-1,
+                        num_iters=500,
+                        sparsity_penalty=0.01,
+                        elastic_net_frac=1.0,
+                        num_coord_ascent_iters=1,
+                        tolerance=1e-5,
                         ):
+    """
+    Fit the model by MAP estimation (Algorithm 1 of docs/technical_note.pdf).
+    Defaults match the settings used in the paper.
 
+    Note: the per-voxel effects (count_col_effects, intensity_col_effects)
+    are held fixed at their initial values.
+    """
     # Make mask if necessary
     mask = jnp.ones_like(counts, dtype=bool) if mask is None else mask
     assert mask.shape == counts.shape
@@ -675,14 +695,15 @@ def predict_poisson_seminmf(counts,
                             intensity,
                             params,
                             mean_func="softplus",
-                            num_iters=10,
-                            sparsity_penalty=1.0,
-                            elastic_net_frac=0.0,
-                            num_coord_ascent_iters=20,
-                            tolerance=1e-1,
+                            num_iters=100,
+                            sparsity_penalty=0.01,
+                            elastic_net_frac=1.0,
+                            num_coord_ascent_iters=1,
+                            tolerance=1e-8,
                             ):
     """
     Predict the loadings (row factors) given data and (column) factors.
+    Defaults match the settings used in the paper.
     """
     # Initialize row parameters
     params = initialize_prediction(counts, intensity, params, mean_func)

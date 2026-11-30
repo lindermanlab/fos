@@ -130,7 +130,7 @@ def prox_grad_descent(objective,
 
 @jit
 def _simplex_lagrangian(w, lmbda):
-    return jnp.sum(jnp.clip(w - lmbda, a_min=0.0)) - 1.0
+    return jnp.sum(jnp.maximum(w - lmbda, 0.0)) - 1.0
 
 
 def bisect_jax(f, a, b, tol=1e-8, max_iter=50):
@@ -169,7 +169,7 @@ def project_simplex(w):
     lmbda_max = jnp.max(w)
     lmbda_star = bisect_jax(partial(_simplex_lagrangian, w),
                             lmbda_max - 1, lmbda_max)
-    return jnp.clip(w - lmbda_star, a_min=0.0)
+    return jnp.maximum(w - lmbda_star, 0.0)
 
 
 def soft_threshold(x, thresh):

@@ -3,7 +3,7 @@ import jax
 import jax.numpy as jnp
 import warnings
 
-from jax import tree_map
+from jax.tree_util import tree_map
 from jax.tree_util import tree_reduce
 from tensorflow_probability.substrates import jax as tfp
 
